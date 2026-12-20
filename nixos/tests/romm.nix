@@ -8,6 +8,8 @@
     services.romm = {
       enable = true;
       nginx.virtualHost = "localhost";
+      # rescan right away instead of after the default 5 minutes
+      extraEnvironment.RESCAN_ON_FILESYSTEM_CHANGE_DELAY = "0";
     };
 
     virtualisation.memorySize = 2048;
@@ -85,11 +87,40 @@
         ).strip()
         assert code == "404", code
 
+    with subtest("only the player paths are cross-origin isolated"):
+        for path in ["/rom/1/ejs", "/rom/1/jsdos?core=dosbox"]:
+            machine.succeed(
+                f"curl -sfI 'http://localhost{path}' | grep -qi '^cross-origin-embedder-policy: require-corp'"
+            )
+        machine.fail("curl -sfI http://localhost/ | grep -qi '^cross-origin-embedder-policy'")
+
+    with subtest("resources are sandboxed and metadata dumps are hidden"):
+        machine.succeed("install -d -o romm -g romm /var/lib/romm/resources/metadata")
+        machine.succeed("install -o romm -g romm /dev/null /var/lib/romm/resources/cover.png")
+        machine.succeed("install -o romm -g romm /dev/null /var/lib/romm/resources/metadata/dump.json")
+        machine.succeed(
+            "curl -sfI http://localhost/assets/romm/resources/cover.png | grep -qi '^content-security-policy: sandbox'"
+        )
+        code = machine.succeed(
+            "curl -s -o /dev/null -w '%{http_code}' http://localhost/assets/romm/resources/metadata/dump.json"
+        ).strip()
+        assert code == "404", code
+
     with subtest("the watcher reacts to library changes"):
         machine.succeed("install -d -o romm -g romm /var/lib/romm/library/roms/gba")
         machine.succeed("touch '/var/lib/romm/library/roms/gba/test.gba'")
         machine.wait_until_succeeds(
             "journalctl -u romm-watcher | grep -iq rescan", timeout=60
+        )
+
+    with subtest("the scan worker runs the rescan"):
+        # the watcher's rescan is a delayed job, released by --with-scheduler
+        machine.wait_until_succeeds(
+            "${config.nodes.machine.services.romm.package.pythonEnv}/bin/python -c "
+            "'from redis import Redis; from rq import Queue; "
+            "q = Queue(\"scans\", connection=Redis()); "
+            "assert q.finished_job_registry.get_job_ids()'",
+            timeout=120,
         )
 
     with subtest("auth secret is generated and persisted"):

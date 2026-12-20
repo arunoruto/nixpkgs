@@ -416,17 +416,24 @@ in
       appendHttpConfig = ''
         js_import romm_decode from ${cfg.package}/share/romm/decode.js;
 
-        # Cross-origin isolation is required on the emulator player paths for
-        # SharedArrayBuffer, which multi-threaded EmulatorJS cores rely on.
+        # Cross-origin isolation is required on the EmulatorJS and js-dos player
+        # paths for SharedArrayBuffer. $request_uri rather than $uri, which
+        # try_files has already rewritten to /index.html.
         map $request_uri $romm_coep_header {
           default "";
-          "~^/rom/.*/ejs$" "require-corp";
-          "~^/console/rom/[0-9]+/play" "require-corp";
+          "~^/rom/.*/(ejs|jsdos)(\?|$)" "require-corp";
         }
         map $request_uri $romm_coop_header {
           default "";
-          "~^/rom/.*/ejs$" "same-origin";
-          "~^/console/rom/[0-9]+/play" "same-origin";
+          "~^/rom/.*/(ejs|jsdos)(\?|$)" "same-origin";
+        }
+
+        # Resources and library files are served sandboxed. PDFs are exempt so
+        # the browser's PDF viewer still opens them; an empty value makes
+        # add_header skip the header.
+        map $uri $romm_resources_csp {
+          default "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'";
+          "~*\.pdf$" "";
         }
       '';
       virtualHosts.${cfg.nginx.virtualHost} = {
@@ -438,6 +445,8 @@ in
           "/" = {
             tryFiles = "$uri $uri/ /index.html";
             extraConfig = ''
+              # the frontend build ships precompressed .gz siblings
+              gzip_static on;
               # never cache index.html: store paths have epoch mtimes, and
               # heuristic caching would keep serving it across upgrades
               add_header Cache-Control "no-cache";
@@ -447,6 +456,14 @@ in
           };
           "/assets/romm/resources/" = {
             alias = "${cfg.dataDir}/resources/";
+            extraConfig = ''
+              add_header X-Content-Type-Options nosniff;
+              add_header Content-Security-Policy $romm_resources_csp;
+            '';
+          };
+          # metadata dumps the backend reads in place, not library resources
+          "~* ^/assets/romm/resources/metadata/" = {
+            return = "404";
           };
           "/openapi.json" = {
             proxyPass = proxyTarget;
@@ -474,7 +491,12 @@ in
           # X-Accel-Redirect targets used by the backend for ROM downloads.
           "/library/" = {
             alias = "${cfg.dataDir}/library/";
-            extraConfig = "internal;";
+            # X-Accel-Redirect drops the backend's CSP and nosniff headers
+            extraConfig = ''
+              internal;
+              add_header X-Content-Type-Options nosniff;
+              add_header Content-Security-Policy $romm_resources_csp;
+            '';
           };
           "/cache/" = {
             alias = "${cfg.dataDir}/cache/";
