@@ -6,11 +6,31 @@
   makeWrapper,
   nix-update-script,
   nixosTests,
+  nodejs_26,
   p7zip,
   python3,
   runtimeShell,
 }:
 
+let
+  python = python3.override {
+    self = python;
+    packageOverrides = final: prev: {
+      # RomM 5.5 requires rq 3, which NetBox 4.7 does not support yet
+      rq = prev.rq.overridePythonAttrs (old: {
+        version = "3.1";
+        src = old.src.override {
+          tag = "v3.1";
+          hash = "sha256-oL4MahP/Ilra5Q4b+UmL8Xlpyv+kdZEFyWqmFq63NXo=";
+        };
+        # the cron and scheduler tests switch TZ and call time.tzset()
+        preCheck = old.preCheck + ''
+          export TZDIR=${final.tzdata}/${python.sitePackages}/tzdata/zoneinfo
+        '';
+      });
+    };
+  };
+in
 stdenvNoCC.mkDerivation (
   finalAttrs:
   let
@@ -18,13 +38,13 @@ stdenvNoCC.mkDerivation (
   in
   {
     pname = "romm";
-    version = "5.4.1";
+    version = "5.5.2";
 
     src = fetchFromGitHub {
       owner = "rommapp";
       repo = "romm";
       tag = finalAttrs.version;
-      hash = "sha256-9go8Y4rmcrM2wTx8JwiIiR+WKltl1IlaKIVnZ6zzbYM=";
+      hash = "sha256-8Y32+NzceAU5nuxm10JT1bpy7v0pjrTsyVpQho1PTgU=";
     };
 
     __structuredAttrs = true;
@@ -67,10 +87,10 @@ stdenvNoCC.mkDerivation (
       wrap ${pythonEnv}/bin/gunicorn romm --add-flags "main:app" \
         --set-default ROMM_HOST 127.0.0.1 \
         --set-default ROMM_PORT 8080 \
-        --run 'export GUNICORN_CMD_ARGS="--bind=''${ROMM_HOST}:''${ROMM_PORT} --worker-class uvicorn_worker.UvicornWorker --workers ''${WEB_SERVER_CONCURRENCY:-''${WEB_CONCURRENCY:-2}} --timeout ''${WEB_SERVER_TIMEOUT:-300} ''${GUNICORN_CMD_ARGS:-}"'
+        --run 'export GUNICORN_CMD_ARGS="--bind=''${ROMM_HOST}:''${ROMM_PORT} --worker-class uvicorn_worker.UvicornWorker --workers ''${WEB_SERVER_CONCURRENCY:-''${WEB_CONCURRENCY:-2}} --timeout ''${WEB_SERVER_TIMEOUT:-300} --keep-alive ''${WEB_SERVER_KEEPALIVE:-65} ''${GUNICORN_CMD_ARGS:-}"'
 
-      # The RQ processes follow upstream's docker/init_scripts/init, whose
-      # worker layout changes between releases; compare it when updating.
+      # The RQ processes follow upstream's docker/s6-overlay services, whose
+      # worker layout changes between releases; compare them when updating.
       # --with-scheduler releases delayed jobs, such as the watcher's rescans.
       rqWorker() {
         wrap ${pythonEnv}/bin/rq "$1" \
@@ -107,9 +127,8 @@ stdenvNoCC.mkDerivation (
       # Upstream is a uv workspace application (`package = false`), so the
       # backend is not pip-installable; it runs from source with its
       # dependencies on PYTHONPATH.
-      pythonEnv = python3.withPackages (
+      pythonEnv = python.withPackages (
         ps: with ps; [
-          aiohttp
           alembic
           anyio
           apprise
@@ -133,13 +152,13 @@ stdenvNoCC.mkDerivation (
           mysql-connector-python
           opentelemetry-distro
           opentelemetry-exporter-otlp
-          opentelemetry-instrumentation-aiohttp-client
           opentelemetry-instrumentation-fastapi
           opentelemetry-instrumentation-httpx
           opentelemetry-instrumentation-redis
           opentelemetry-instrumentation-sqlalchemy
           passlib
           pillow
+          pillow-jxl-plugin
           psycopg
           pydantic
           pydash
@@ -171,7 +190,9 @@ stdenvNoCC.mkDerivation (
         inherit (finalAttrs) version;
         src = "${finalAttrs.src}/frontend";
 
-        npmDepsHash = "sha256-VvFiIZZo2yeWkP3Sa9zvvaoikCnLb9iLti76JBXg9aU=";
+        npmDepsHash = "sha256-ZZe2PLg2XjPI+6xjrRHBvMKHyA7n2F89IXfp9burxsI=";
+        # the frontend's engine-strict .npmrc requires Node 26
+        nodejs = nodejs_26;
         npmFlags = [ "--ignore-scripts" ];
         makeCacheWritable = true;
 
